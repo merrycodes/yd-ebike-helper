@@ -66,7 +66,7 @@ private struct DeviceDiscoveryView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("YD 动力调试")
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
                     showsFilters = true
                 } label: {
@@ -331,7 +331,7 @@ private struct IOSDeviceDetailView: View {
                 .navigationTitle(device.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
                             showsLogs = true
                         } label: {
@@ -377,14 +377,14 @@ private struct IOSDeviceDetailView: View {
                         }
                     }
                 }
-                .onChange(of: device.advertisement.macCandidates.first?.address) { _, _ in
+                .onChange(of: device.advertisement.macCandidates.first?.address) { _ in
                     loadSuggestedMAC()
                 }
             } else {
-                ContentUnavailableView(
-                    "设备已离开",
+                IOSUnavailableView(
+                    title: "设备已离开",
                     systemImage: "antenna.radiowaves.left.and.right.slash",
-                    description: Text("请返回设备列表并重新扫描。")
+                    message: "请返回设备列表并重新扫描。"
                 )
             }
         }
@@ -711,10 +711,10 @@ private struct IOSLogView: View {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         if bluetooth.logs.isEmpty {
-                            ContentUnavailableView(
-                                "暂无日志",
+                            IOSUnavailableView(
+                                title: "暂无日志",
                                 systemImage: "list.bullet.rectangle",
-                                description: Text("连接车辆后将在这里显示通信记录。")
+                                message: "连接车辆后将在这里显示通信记录。"
                             )
                             .padding(.top, 80)
                         } else {
@@ -727,7 +727,7 @@ private struct IOSLogView: View {
                     .padding(16)
                 }
                 .background(Color(uiColor: .systemGroupedBackground))
-                .onChange(of: bluetooth.logs.count) { _, _ in
+                .onChange(of: bluetooth.logs.count) { _ in
                     if let id = bluetooth.logs.last?.id {
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo(id, anchor: .bottom)
@@ -743,7 +743,7 @@ private struct IOSLogView: View {
                         dismiss()
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
                     ShareLink(item: bluetooth.diagnosticReport) {
                         Label("导出", systemImage: "square.and.arrow.up")
                     }
@@ -839,6 +839,31 @@ private struct IOSSectionHeader: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct IOSUnavailableView: View {
+    let title: String
+    let systemImage: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 44, weight: .regular))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 6)
+            Text(title)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.vertical, 28)
     }
 }
 

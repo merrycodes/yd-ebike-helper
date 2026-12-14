@@ -25,7 +25,7 @@ jobs:
             --app-icon AppIcon \
             --development-region zh-Hans \
             --target-device iphone \
-            --minimum-deployment-target 17.0 \
+            --minimum-deployment-target 16.0 \
             --platform iphoneos \
             --bundle-identifier io.github.cbdtjwt.ydebikehelper.ios
 

@@ -22,7 +22,7 @@
 
 ## 系统要求
 
-- **iPhone**：iOS 17 或更高版本，支持蓝牙。
+- **iPhone / iPad**：iOS 16 或更高版本，支持蓝牙。
 - **macOS**：macOS 13 或更高版本，支持蓝牙。
 - **源码构建**：Xcode 15 或更高版本；Swift Package 使用 Swift 5.10 或更高版本。
 
