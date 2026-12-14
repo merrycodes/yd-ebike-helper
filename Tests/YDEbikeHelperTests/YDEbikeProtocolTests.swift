@@ -319,5 +319,47 @@ final class YDEbikeProtocolTests: XCTestCase {
         XCTAssertEqual(merged.serviceData["FFF0"], Data([0x01, 0x02]))
         XCTAssertTrue(merged.macCandidates.contains { $0.address == "A1:B2:C3:D4:E5:F6" })
     }
+
+    func testChallengeDiagnosticsFlagsFramedChallenge() {
+        let sample = Data([
+            0x57, 0xFF, 0xB7, 0x96, 0xBD, 0xDD, 0x43, 0xFD, 0xC0, 0x02, 0x01, 0x0C, 0x0B
+        ])
+        let diagnostics = YDEbikeProtocol.challengeDiagnostics(sample)
+        XCTAssertEqual(diagnostics?.length, 13)
+        XCTAssertEqual(diagnostics?.header, 0x57)
+        XCTAssertEqual(diagnostics?.checksumValid, true)
+
+        XCTAssertEqual(
+            YDEbikeProtocol.challengeDiagnostics(Data([0x57, 0x01, 0x02, 0x03]))?.checksumValid,
+            false
+        )
+        XCTAssertNil(YDEbikeProtocol.challengeDiagnostics(Data()))
+    }
+
+    func testLegacyProbeCandidatesCoverEveryWindow() throws {
+        let challenge = Data([
+            0x57, 0xFF, 0xB7, 0x96, 0xBD, 0xDD, 0x43, 0xFD, 0xC0, 0x02, 0x01, 0x0C, 0x0B
+        ])
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let calendar = Calendar(identifier: .gregorian)
+        let candidates = try YDEbikeProtocol.legacyProbeCandidates(
+            challenge: challenge,
+            macAddress: "C1:42:6A:14:02:77",
+            date: date,
+            calendar: calendar
+        )
+
+        XCTAssertEqual(candidates.count, 11)
+        XCTAssertEqual(candidates.map(\.offset), Array(0...10))
+        XCTAssertEqual(candidates.first?.nonce, [0x57, 0xFF, 0xB7])
+
+        let direct = try YDEbikeProtocol.authenticationPacket(
+            challenge: Data([0x57, 0xFF, 0xB7]),
+            macAddress: "C1:42:6A:14:02:77",
+            date: date,
+            calendar: calendar
+        )
+        XCTAssertEqual(candidates.first?.packet, direct)
+    }
 }
 

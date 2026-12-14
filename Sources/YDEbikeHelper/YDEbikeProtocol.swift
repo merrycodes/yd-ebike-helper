@@ -127,6 +127,28 @@ enum YDEbikeProtocol {
         second: Int
     ) throws -> Data {
         _ = try requireLegacyAuthentication(challenge: challenge)
+        return try legacyPacket(
+            nonce: [UInt8](challenge),
+            macAddress: macAddress,
+            hour: hour,
+            minute: minute,
+            second: second
+        )
+    }
+
+    /// Builds the legacy answer from an explicit three-byte nonce window.
+    /// Kept separate so unexpectedly long challenges can be probed without
+    /// changing the answer produced for a plain three-byte challenge.
+    static func legacyPacket(
+        nonce: [UInt8],
+        macAddress: String,
+        hour: Int,
+        minute: Int,
+        second: Int
+    ) throws -> Data {
+        guard nonce.count >= 3 else {
+            throw YDEbikeProtocolError.challengeTooShort
+        }
 
         let normalized = try normalizedMAC(macAddress)
         let compactMAC = normalized.replacingOccurrences(of: ":", with: "")
@@ -137,8 +159,7 @@ enum YDEbikeProtocol {
             throw YDEbikeProtocolError.invalidMACAddress
         }
 
-        let bytes = [UInt8](challenge)
-        let challengeValue = (Int(bytes[0]) << 16) | (Int(bytes[1]) << 8) | Int(bytes[2])
+        let challengeValue = (Int(nonce[0]) << 16) | (Int(nonce[1]) << 8) | Int(nonce[2])
         let timeValue = ((hour & 0xFF) << 16) | ((minute & 0xFF) << 8) | (second & 0xFF)
         let combined = challengeValue | timeValue
         let firstKey = combined ^ firstHalf
@@ -150,6 +171,77 @@ enum YDEbikeProtocol {
                 + bytes24(secondKey)
                 + [0x41, 0x05, 0x01, 0x10, 0x55]
         )
+    }
+
+    /// Structural read of a challenge that does not match a known length.
+    /// Observed on some firmware: one header byte, then payload, then a
+    /// trailing byte equal to the two's complement of the preceding sum.
+    struct ChallengeDiagnostics: Equatable {
+        let length: Int
+        let header: UInt8
+        let checksumValid: Bool
+
+        var summary: String {
+            let structure = checksumValid
+                ? "末字节为前段字节和的补码，结构像一帧报文"
+                : "校验关系不成立，更像原始随机数"
+            return "\(length) 字节，首字节 \(String(format: "0x%02X", Int(header)))，\(structure)"
+        }
+    }
+
+    struct ChallengeProbeCandidate: Equatable {
+        let offset: Int
+        let nonce: [UInt8]
+        let packet: Data
+    }
+
+    static func challengeDiagnostics(_ challenge: Data) -> ChallengeDiagnostics? {
+        let bytes = [UInt8](challenge)
+        guard let header = bytes.first else { return nil }
+        let checksumValid: Bool
+        if bytes.count >= 2 {
+            checksumValid = bytes[1...].reduce(0) { ($0 &+ Int($1)) & 0xFF } == 0
+        } else {
+            checksumValid = false
+        }
+        return ChallengeDiagnostics(
+            length: bytes.count,
+            header: header,
+            checksumValid: checksumValid
+        )
+    }
+
+    /// Every three-byte window of an unexpected challenge, in order, paired
+    /// with the legacy answer it would produce. Diagnostic use only.
+    static func legacyProbeCandidates(
+        challenge: Data,
+        macAddress: String,
+        date: Date = Date(),
+        calendar: Calendar = .current
+    ) throws -> [ChallengeProbeCandidate] {
+        let bytes = [UInt8](challenge)
+        guard bytes.count >= 3 else {
+            throw YDEbikeProtocolError.challengeTooShort
+        }
+        let components = calendar.dateComponents([.hour, .minute, .second], from: date)
+        let hour = components.hour ?? 0
+        let minute = components.minute ?? 0
+        let second = components.second ?? 0
+
+        return try (0...(bytes.count - 3)).map { offset in
+            let nonce = Array(bytes[offset..<(offset + 3)])
+            return ChallengeProbeCandidate(
+                offset: offset,
+                nonce: nonce,
+                packet: try legacyPacket(
+                    nonce: nonce,
+                    macAddress: macAddress,
+                    hour: hour,
+                    minute: minute,
+                    second: second
+                )
+            )
+        }
     }
 
     static func authenticationProfile(challenge: Data) throws -> AuthenticationProfile {
