@@ -83,7 +83,7 @@ enum YDEbikeProtocol {
 
         var diagnosticDescription: String {
             guard let rawFlags else {
-                return "3 字节随机数：没有版本标志，保留原有旧版应答；协议版本未经确认"
+                return "\(challengeLength) 字节挑战：无版本标志，按首 3 字节生成旧版应答；协议版本未经确认"
             }
             let flags = String(format: "0x%02X", Int(rawFlags))
             let description: String
@@ -189,12 +189,6 @@ enum YDEbikeProtocol {
         }
     }
 
-    struct ChallengeProbeCandidate: Equatable {
-        let offset: Int
-        let nonce: [UInt8]
-        let packet: Data
-    }
-
     static func challengeDiagnostics(_ challenge: Data) -> ChallengeDiagnostics? {
         let bytes = [UInt8](challenge)
         guard let header = bytes.first else { return nil }
@@ -211,48 +205,23 @@ enum YDEbikeProtocol {
         )
     }
 
-    /// Every three-byte window of an unexpected challenge, in order, paired
-    /// with the legacy answer it would produce. Diagnostic use only.
-    static func legacyProbeCandidates(
-        challenge: Data,
-        macAddress: String,
-        date: Date = Date(),
-        calendar: Calendar = .current
-    ) throws -> [ChallengeProbeCandidate] {
-        let bytes = [UInt8](challenge)
-        guard bytes.count >= 3 else {
-            throw YDEbikeProtocolError.challengeTooShort
-        }
-        let components = calendar.dateComponents([.hour, .minute, .second], from: date)
-        let hour = components.hour ?? 0
-        let minute = components.minute ?? 0
-        let second = components.second ?? 0
-
-        return try (0...(bytes.count - 3)).map { offset in
-            let nonce = Array(bytes[offset..<(offset + 3)])
-            return ChallengeProbeCandidate(
-                offset: offset,
-                nonce: nonce,
-                packet: try legacyPacket(
-                    nonce: nonce,
-                    macAddress: macAddress,
-                    hour: hour,
-                    minute: minute,
-                    second: second
-                )
-            )
-        }
+    /// Three-byte frame observed immediately after a legacy answer write:
+    /// `5A 96 <code>`. The reference implementation only logs it and never
+    /// gates the session on the code, so it is treated as diagnostics only.
+    static func isLegacyAcknowledgement(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        return bytes.count == 3 && bytes[0] == 0x5A && bytes[1] == 0x96
     }
 
     static func authenticationProfile(challenge: Data) throws -> AuthenticationProfile {
         guard challenge.count >= 3 else {
             throw YDEbikeProtocolError.challengeTooShort
         }
-        // Preserve the original three-byte input contract. Other shortened
-        // reads must not silently discard the version flags of a RandKey.
-        guard challenge.count == 3 || challenge.count == 16 else {
-            throw YDEbikeProtocolError.unsupportedChallengeLength(challenge.count)
-        }
+        // Observed reference apps never validate the challenge length: they
+        // read bytes 0...2 as the nonce and ignore anything after it. A 13
+        // byte frame therefore has to be accepted as a legacy challenge,
+        // otherwise the answer is never written and the car stays locked.
+        // The 16 byte branch keeps its RandKey flags for the token flows.
         let bytes = [UInt8](challenge)
         return AuthenticationProfile(
             challengeLength: bytes.count,

@@ -502,23 +502,6 @@ private struct IOSDeviceDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: $bluetooth.challengeProbeEnabled) {
-                    Text("未知格式挑战值窗口探测")
-                }
-                .disabled(editingDisabled)
-
-                Text("遇到非 3 / 16 字节的挑战值时，依次写入各三字节窗口的旧版应答，仅用于诊断未知固件。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if let summary = bluetooth.challengeProbeSummary {
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             if device.isConnected || device.phase == .ready {
                 Button(role: .destructive) {
                     bluetooth.disconnect()

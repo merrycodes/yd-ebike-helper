@@ -50,19 +50,6 @@ final class BLEManager: NSObject, ObservableObject {
     private var periodicStatusSampler = PeriodicStatusLogSampler()
     private var lastShortReportedState: Int?
 
-    @Published var challengeProbeEnabled = true
-    @Published private(set) var challengeProbeSummary: String?
-
-    private struct ChallengeProbe {
-        var candidates: [YDEbikeProtocol.ChallengeProbeCandidate]
-        var index: Int
-        var currentOffset: Int?
-        var replies: [Int: [UInt8]]
-    }
-
-    private var challengeProbe: ChallengeProbe?
-    private var challengeProbeWorkItem: DispatchWorkItem?
-
     var diagnosticReport: String {
         let current = currentDiagnosticReport
         if !logs.contains(where: { $0.direction == .error }),
@@ -540,6 +527,13 @@ final class BLEManager: NSObject, ObservableObject {
         do {
             let profile = try YDEbikeProtocol.authenticationProfile(challenge: challenge)
             appendLog(.system, "读取成功，认证能力：\(profile.diagnosticDescription)")
+            appendLog(.received, "认证挑战值原始数据", data: challenge)
+            if challenge.count != 3,
+                let diagnostics = YDEbikeProtocol.challengeDiagnostics(challenge)
+            {
+                appendLog(.system, "挑战值结构：\(diagnostics.summary)")
+                appendLog(.system, "按参考实现以首 3 字节作为随机数，其余 \(challenge.count - 3) 字节不参与计算")
+            }
             if profile.flow == .tokenV2 {
                 authenticationUsesToken = true
                 appendLog(.system, "采用 V2 Token 握手：需要已登录账号及匹配的本人绑定车辆")
@@ -552,18 +546,6 @@ final class BLEManager: NSObject, ObservableObject {
                 notify: notify,
                 peripheral: peripheral,
                 challenge: challenge
-            )
-        } catch let error as YDEbikeProtocolError {
-            guard case .unsupportedChallengeLength(_) = error,
-                challengeProbeEnabled, challenge.count >= 3
-            else {
-                failConnection(error.localizedDescription)
-                return
-            }
-            beginChallengeProbeSetup(
-                challenge: challenge,
-                notify: notify,
-                peripheral: peripheral
             )
         } catch {
             failConnection(error.localizedDescription)
@@ -587,39 +569,11 @@ final class BLEManager: NSObject, ObservableObject {
         }
     }
 
-    private func beginChallengeProbeSetup(
-        challenge: Data,
-        notify: CBCharacteristic,
-        peripheral: CBPeripheral
-    ) {
-        authenticationStatus = "挑战值格式未知，准备窗口探测"
-        appendLog(
-            .system,
-            "认证挑战值 \(challenge.count) 字节不在已知格式内，启用窗口探测（诊断用途）"
-        )
-        if let diagnostics = YDEbikeProtocol.challengeDiagnostics(challenge) {
-            appendLog(.system, "挑战值结构：\(diagnostics.summary)")
-        }
-        appendLog(.received, "认证挑战值原始数据", data: challenge)
-        pendingAuthenticationChallenge = challenge
-        subscribeAuthenticationNotifications(
-            notify: notify,
-            peripheral: peripheral,
-            challenge: challenge
-        )
-    }
-
     private func authenticate(challenge: Data) {
         guard !authenticationResponseStarted,
             pendingAuthenticationChallenge == challenge,
             authNotifyCharacteristic?.isNotifying == true
         else { return }
-        if challengeProbeEnabled, challenge.count > 3,
-            (try? YDEbikeProtocol.authenticationProfile(challenge: challenge)) == nil
-        {
-            startChallengeProbe(challenge: challenge)
-            return
-        }
         authenticationResponseStarted = true
         pendingAuthenticationChallenge = nil
         guard
@@ -652,148 +606,6 @@ final class BLEManager: NSObject, ObservableObject {
         } catch {
             failConnection(error.localizedDescription)
         }
-    }
-
-    // MARK: - 未知格式挑战值探测
-
-    private func startChallengeProbe(challenge: Data) {
-        guard let characteristic = authReadWriteCharacteristic,
-            let macAddress = activeMACAddress
-        else {
-            failConnection("认证上下文不完整，无法进行窗口探测。")
-            return
-        }
-        let candidates: [YDEbikeProtocol.ChallengeProbeCandidate]
-        do {
-            candidates = try YDEbikeProtocol.legacyProbeCandidates(
-                challenge: challenge,
-                macAddress: macAddress
-            )
-        } catch {
-            failConnection(error.localizedDescription)
-            return
-        }
-        guard !candidates.isEmpty else {
-            failConnection("挑战值不足 3 字节，无法生成旧版应答。")
-            return
-        }
-
-        authenticationResponseStarted = true
-        pendingAuthenticationChallenge = nil
-        challengeProbeSummary = nil
-        challengeProbe = ChallengeProbe(
-            candidates: candidates,
-            index: 0,
-            currentOffset: nil,
-            replies: [:]
-        )
-        authenticationStatus = "窗口探测中：0/\(candidates.count)"
-        setStage("挑战值窗口探测", timeout: TimeInterval(candidates.count) * 3 + 20)
-        appendLog(
-            .system,
-            "开始窗口探测：将对认证特征连续写入 \(candidates.count) 条旧版应答，间隔约 900 ms"
-        )
-        writeNextProbeCandidate(characteristic: characteristic)
-    }
-
-    private func writeNextProbeCandidate(characteristic: CBCharacteristic) {
-        guard var probe = challengeProbe else { return }
-        guard probe.index < probe.candidates.count else {
-            finishChallengeProbe()
-            return
-        }
-        let candidate = probe.candidates[probe.index]
-        probe.currentOffset = candidate.offset
-        challengeProbe = probe
-
-        authenticationStatus = "窗口探测中：\(probe.index + 1)/\(probe.candidates.count)（偏移 \(candidate.offset)）"
-        let nonce = candidate.nonce.map { String(format: "%02X", $0) }.joined(separator: " ")
-        appendLog(.system, "探测偏移 \(candidate.offset)：随机数窗口 \(nonce)")
-        enqueueWrite(
-            candidate.packet,
-            to: characteristic,
-            label: "认证应答（偏移 \(candidate.offset)）"
-        )
-
-        let attemptID = connectionAttemptID
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self,
-                self.connectionAttemptID == attemptID,
-                self.activePeripheral != nil,
-                !self.connectionFailed,
-                !self.disconnectRequested
-            else { return }
-            self.advanceChallengeProbe()
-        }
-        challengeProbeWorkItem?.cancel()
-        challengeProbeWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: workItem)
-    }
-
-    private func advanceChallengeProbe() {
-        guard var probe = challengeProbe else { return }
-        if let offset = probe.currentOffset, probe.replies[offset] == nil {
-            appendLog(.system, "偏移 \(offset) 未收到认证通知")
-        }
-        probe.index += 1
-        probe.currentOffset = nil
-        challengeProbe = probe
-        guard let characteristic = authReadWriteCharacteristic else {
-            finishChallengeProbe()
-            return
-        }
-        writeNextProbeCandidate(characteristic: characteristic)
-    }
-
-    private func recordChallengeProbeReply(_ data: Data) {
-        guard var probe = challengeProbe, let offset = probe.currentOffset else { return }
-        guard probe.replies[offset] == nil else { return }
-        let bytes = [UInt8](data)
-        probe.replies[offset] = bytes
-        challengeProbe = probe
-        appendLog(.system, "偏移 \(offset) 收到认证通知：\(bytes.count) 字节")
-    }
-
-    private func finishChallengeProbe() {
-        let attempts = challengeProbe?.candidates.count ?? 0
-        let replies = challengeProbe?.replies ?? [:]
-        challengeProbe = nil
-        challengeProbeWorkItem?.cancel()
-        challengeProbeWorkItem = nil
-        setStage("窗口探测结束")
-
-        let acceptedOffset = replies.keys.sorted().first { offset in
-            guard let bytes = replies[offset], bytes.count >= 5 else { return false }
-            return bytes[4] == 0
-        }
-        let summary: String
-        if let acceptedOffset, let bytes = replies[acceptedOffset] {
-            summary = "偏移 \(acceptedOffset) 返回成功结果：\(hexString(bytes))"
-            authenticationCompleted = true
-            authenticationStatus = "偏移 \(acceptedOffset) 的旧版应答被接受"
-        } else if replies.isEmpty {
-            summary = "\(attempts) 个偏移全部无认证通知，车端不认旧版应答格式"
-            authenticationStatus = "窗口探测未通过：无任何认证通知回复"
-        } else {
-            let detail = replies.keys.sorted().map { offset -> String in
-                "偏移 \(offset)：\(hexString(replies[offset] ?? []))"
-            }.joined(separator: "；")
-            summary = "收到认证通知但均非成功结果 —— \(detail)"
-            authenticationStatus = "窗口探测未通过：车端拒绝了全部旧版应答"
-        }
-
-        challengeProbeSummary = summary
-        appendLog(.system, "窗口探测结束：\(summary)")
-
-        if authenticationCompleted, let peripheral = activePeripheral {
-            subscribeCommandNotifications(peripheral: peripheral)
-        }
-    }
-
-    private func hexString(_ bytes: [UInt8]) -> String {
-        bytes.isEmpty
-            ? "无数据"
-            : bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 
     private func fetchTokenAndAuthenticate(challenge: Data, macAddress: String) {
@@ -1093,9 +905,6 @@ final class BLEManager: NSObject, ObservableObject {
         v2WriteConfirmed = false
         waitingForV2Result = false
         v2Result = nil
-        challengeProbe = nil
-        challengeProbeWorkItem?.cancel()
-        challengeProbeWorkItem = nil
         writeQueue.removeAll()
         activeWrite = nil
     }
@@ -1521,12 +1330,19 @@ extension BLEManager: CBPeripheralDelegate {
                 prepareAuthentication(challenge: data)
             }
         case YDEbikeProtocol.authenticationNotifyCharacteristic:
-            if challengeProbe != nil {
-                recordChallengeProbeReply(data)
-            } else if authenticationUsesToken {
+            if authenticationUsesToken {
                 receiveV2AuthenticationResult(data)
+            } else if YDEbikeProtocol.isLegacyAcknowledgement(data) {
+                let code = [UInt8](data)[2]
+                appendLog(
+                    .system,
+                    String(
+                        format: "认证回执 5A 96 %02X：参考实现只记录该帧，认证状态以应答写入确认为准",
+                        Int(code)
+                    )
+                )
             } else {
-                appendLog(.system, "已收到认证通知；当前旧版流程不把该通知自动判为认证成功")
+                appendLog(.system, "已收到认证通知（\(data.count) 字节），不作为认证结果判定")
             }
         case YDEbikeProtocol.commandNotifyCharacteristic:
             if let state = YDEbikeProtocol.shortReportedState(from: data) {

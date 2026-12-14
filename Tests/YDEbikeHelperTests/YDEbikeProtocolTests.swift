@@ -76,15 +76,34 @@ final class YDEbikeProtocolTests: XCTestCase {
                 XCTAssertEqual(error as? YDEbikeProtocolError, .challengeTooShort)
             }
         }
-        for length in [4, 9, 13, 14, 15, 17, 32] {
-            XCTAssertThrowsError(try YDEbikeProtocol.authenticationPacket(
-                challenge: Data(repeating: 0, count: length),
-                macAddress: "A1:B2:C3:D4:E5:F6",
-                hour: 10, minute: 20, second: 30
-            )) { error in
-                XCTAssertEqual(error as? YDEbikeProtocolError, .unsupportedChallengeLength(length))
-            }
+    }
+
+    func testUnexpectedLengthsReuseTheThreeByteLegacyAnswer() throws {
+        let prefix: [UInt8] = [0x57, 0xFF, 0xB7]
+        let baseline = try YDEbikeProtocol.authenticationPacket(
+            challenge: Data(prefix),
+            macAddress: "C1:42:6A:14:02:77",
+            hour: 10, minute: 20, second: 30
+        )
+        for total in [4, 9, 13, 14, 15, 17, 32] {
+            var challenge = Data(repeating: 0xA5, count: total)
+            challenge.replaceSubrange(0..<3, with: Data(prefix))
+            XCTAssertEqual(
+                try YDEbikeProtocol.authenticationPacket(
+                    challenge: challenge,
+                    macAddress: "C1:42:6A:14:02:77",
+                    hour: 10, minute: 20, second: 30
+                ),
+                baseline,
+                "length=\(total)"
+            )
         }
+        // Cross-checked against the reference Android implementation
+        // (com.example.ww.bleapp CheckKey16) for the same inputs.
+        XCTAssertEqual([UInt8](baseline), [
+            0x5F, 0xFF, 0xBF, 0x9E, 0xBD, 0xD5, 0x4B, 0xFD, 0xC8,
+            0x41, 0x05, 0x01, 0x10, 0x55,
+        ])
     }
 
     func testExtendedLegacyChallengePreservesOriginalAnswer() throws {
@@ -336,30 +355,25 @@ final class YDEbikeProtocolTests: XCTestCase {
         XCTAssertNil(YDEbikeProtocol.challengeDiagnostics(Data()))
     }
 
-    func testLegacyProbeCandidatesCoverEveryWindow() throws {
-        let challenge = Data([
+    func testThirteenByteSampleMatchesPrefixAnswer() throws {
+        let sample = Data([
             0x57, 0xFF, 0xB7, 0x96, 0xBD, 0xDD, 0x43, 0xFD, 0xC0, 0x02, 0x01, 0x0C, 0x0B
         ])
-        let date = Date(timeIntervalSince1970: 1_700_000_000)
-        let calendar = Calendar(identifier: .gregorian)
-        let candidates = try YDEbikeProtocol.legacyProbeCandidates(
-            challenge: challenge,
+        let packet = try YDEbikeProtocol.authenticationPacket(
+            challenge: sample,
             macAddress: "C1:42:6A:14:02:77",
-            date: date,
-            calendar: calendar
+            hour: 10, minute: 20, second: 30
         )
-
-        XCTAssertEqual(candidates.count, 11)
-        XCTAssertEqual(candidates.map(\.offset), Array(0...10))
-        XCTAssertEqual(candidates.first?.nonce, [0x57, 0xFF, 0xB7])
-
-        let direct = try YDEbikeProtocol.authenticationPacket(
-            challenge: Data([0x57, 0xFF, 0xB7]),
-            macAddress: "C1:42:6A:14:02:77",
-            date: date,
-            calendar: calendar
+        XCTAssertEqual([UInt8](packet), [
+            0x5F, 0xFF, 0xBF, 0x9E, 0xBD, 0xD5, 0x4B, 0xFD, 0xC8,
+            0x41, 0x05, 0x01, 0x10, 0x55,
+        ])
+        XCTAssertTrue(
+            YDEbikeProtocol.isLegacyAcknowledgement(Data([0x5A, 0x96, 0x00]))
         )
-        XCTAssertEqual(candidates.first?.packet, direct)
+        XCTAssertFalse(
+            YDEbikeProtocol.isLegacyAcknowledgement(Data([0x5A, 0x96, 0x00, 0x00]))
+        )
     }
 }
 
